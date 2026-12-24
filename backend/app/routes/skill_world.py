@@ -1,5 +1,9 @@
 from pathlib import Path
 import hashlib
+import hmac
+import threading
+import os
+import tempfile
 import logging
 import time
 
@@ -14,9 +18,10 @@ from app.routes.chat import (
 router = APIRouter()
 logger = logging.getLogger("skill-world-audio")
 
-GENERATED_SKILL_WORLD_AUDIO_DIR = Path(__file__).resolve().parents[1] / "generated-audio" / "skill-world"
+GENERATED_SKILL_WORLD_AUDIO_DIR = (Path("/var/data") / "generated-audio" / "skill-world" if os.path.ismount("/var/data") else Path(__file__).resolve().parents[1] / "generated-audio" / "skill-world")
 GENERATED_SKILL_WORLD_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
+_LOCKS = [threading.Lock() for _ in range(64)]
 _ALLOWED_FORMATS = {"mp3", "m4a", "wav"}
 
 
@@ -36,7 +41,7 @@ def _cache_audio_filename(
 ) -> Path:
     explicit_key = " ".join((cache_key or "").split())
     if explicit_key:
-        key_material = f"explicit|{explicit_key}|{voice}|{audio_format}|{speed}|{pitch}"
+        key_material = f"explicit|{explicit_key}|{normalize_tts_text(text)}|{voice}|{audio_format}|{speed}|{pitch}"
     else:
         key_material = f"text|{normalize_tts_text(text)}|{voice}|{audio_format}|{speed}|{pitch}"
     digest = hashlib.sha256(key_material.encode("utf-8")).hexdigest()
@@ -49,7 +54,7 @@ def _generated_skill_world_audio_url(audio_file: Path) -> str:
 
 
 @router.post("/api/skill-world/audio")
-async def generate_skill_world_audio(payload: dict, request: Request):
+def generate_skill_world_audio(payload: dict, request: Request):
     text = normalize_tts_text(payload.get("text", ""))
     text_present = bool(text)
     upstream_url = _aivoice_speak_url()
@@ -81,21 +86,31 @@ async def generate_skill_world_audio(payload: dict, request: Request):
             pitch=pitch,
             cache_key=cache_key,
         )
-        cached = cached_file.exists()
-        started = time.perf_counter()
+        lock = _LOCKS[int(cached_file.stem[:8], 16) % len(_LOCKS)]
+        with lock:
+            cached = cached_file.is_file() and cached_file.stat().st_size > 0
+            started = time.perf_counter()
 
-        if cached:
-            upstream_status = "cache_hit"
-        else:
-            audio_bytes = request_aivoice_tts(
-                text=text,
-                voice=voice,
-                format=requested_format,
-                speed=speed,
-                pitch=pitch,
-                debug_callback=capture_upstream_debug,
-            )
-            cached_file.write_bytes(audio_bytes)
+            if cached:
+                upstream_status = "cache_hit"
+            else:
+                audio_bytes = request_aivoice_tts(
+                    text=text,
+                    voice=voice,
+                    format=requested_format,
+                    speed=speed,
+                    pitch=pitch,
+                    debug_callback=capture_upstream_debug,
+                )
+                if not audio_bytes:
+                    raise HTTPException(status_code=502, detail="Empty narration audio.")
+                with tempfile.NamedTemporaryFile(dir=cached_file.parent, delete=False) as temp:
+                    temp.write(audio_bytes)
+                    temp_path = Path(temp.name)
+                try:
+                    temp_path.replace(cached_file)
+                finally:
+                    temp_path.unlink(missing_ok=True)
 
         audio_url = _generated_skill_world_audio_url(cached_file)
         audio_url_created = True
@@ -117,3 +132,15 @@ async def generate_skill_world_audio(payload: dict, request: Request):
             upstream_content_type,
             str(audio_url_created).lower(),
         )
+
+
+@router.post("/api/shared-audio/garvey/kwanzaa")
+def generate_garvey_kwanzaa_audio(payload: dict, request: Request):
+    secret = os.environ.get("GARVEY_SHARED_AUDIO_SECRET", "").strip()
+    if not secret or not hmac.compare_digest(request.headers.get("x-garvey-audio-secret", ""), secret):
+        raise HTTPException(status_code=401, detail="Unauthorized shared audio request")
+    text = payload.get("text")
+    page = payload.get("page")
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1000 or type(page) is not int or not 1 <= page <= 21:
+        raise HTTPException(status_code=400, detail="Invalid Kwanzaa narration")
+    return generate_skill_world_audio({"text": text, "cache_key": f"garvey/kwanzaa/page-{page:02d}", "voice": "alloy", "format": "mp3", "speed": 0.9, "pitch": 0}, request)

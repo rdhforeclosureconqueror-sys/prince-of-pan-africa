@@ -245,7 +245,7 @@ app.mount("/static/audio", StaticFiles(directory=str(chat.STATIC_AUDIO_DIR)), na
 app.mount("/static/book-covers", StaticFiles(directory=BOOK_COVER_STORAGE_DIR), name="static-book-covers")
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-GENERATED_SKILL_WORLD_AUDIO_DIR = os.path.join(os.path.dirname(__file__), "generated-audio", "skill-world")
+GENERATED_SKILL_WORLD_AUDIO_DIR = str(skill_world.GENERATED_SKILL_WORLD_AUDIO_DIR)
 os.makedirs(GENERATED_SKILL_WORLD_AUDIO_DIR, exist_ok=True)
 app.mount(
     "/generated-audio/skill-world",

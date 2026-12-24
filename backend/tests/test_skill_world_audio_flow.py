@@ -135,3 +135,45 @@ def test_skill_world_audio_rejects_empty_text_before_upstream_call(monkeypatch, 
 
     assert response.status_code == 400
     assert response.json()["detail"] == "No text provided for TTS."
+
+
+def test_shared_kwanzaa_auth_and_reuse(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setenv("GARVEY_SHARED_AUDIO_SECRET", "test-secret")
+    monkeypatch.setattr(skill_world, "GENERATED_SKILL_WORLD_AUDIO_DIR", tmp_path)
+    monkeypatch.setattr(skill_world, "request_aivoice_tts", lambda **kw: calls.append(kw) or b"ID3 audio")
+    client = make_client(tmp_path)
+    route = "/api/shared-audio/garvey/kwanzaa"
+    payload = {"page": 1, "text": "Unity"}
+    assert client.post(route, json=payload).status_code == 401
+    headers = {"x-garvey-audio-secret": "test-secret"}
+    assert client.post(route, json=payload, headers=headers).json()["cached"] is False
+    assert client.post(route, json=payload, headers=headers).json()["cached"] is True
+    assert len(calls) == 1
+    assert client.post(route, json={**payload, "text": "Changed"}, headers=headers).json()["cached"] is False
+    assert len(calls) == 2
+    assert client.post(route, json={**payload, "page": 22}, headers=headers).status_code == 400
+
+
+def test_concurrent_cache_miss_generates_once(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+    calls = []
+    def generate(**kw):
+        calls.append(kw)
+        time.sleep(0.05)
+        return b"ID3 concurrent audio"
+    monkeypatch.setattr(skill_world, "GENERATED_SKILL_WORLD_AUDIO_DIR", tmp_path)
+    monkeypatch.setattr(skill_world, "request_aivoice_tts", generate)
+    def request(_):
+        with make_client(tmp_path) as client:
+            return client.post("/api/skill-world/audio", json={"text":"Concurrent narration"}).json()
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        results = list(executor.map(request, range(4)))
+    assert len(calls) == 1
+    assert len({r["audio_url"] for r in results}) == 1
+    assert sum(not r["cached"] for r in results) == 1
+    with make_client(tmp_path) as client:
+        assert client.get(results[0]["audio_url"]).content == b"ID3 concurrent audio"
+        assert client.post("/api/skill-world/audio", json={"text":"Concurrent narration"}).json()["cached"] is True
+    assert len(calls) == 1
