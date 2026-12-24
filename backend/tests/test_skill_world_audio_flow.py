@@ -135,3 +135,21 @@ def test_skill_world_audio_rejects_empty_text_before_upstream_call(monkeypatch, 
 
     assert response.status_code == 400
     assert response.json()["detail"] == "No text provided for TTS."
+
+
+def test_shared_kwanzaa_auth_and_reuse(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setenv("GARVEY_SHARED_AUDIO_SECRET", "test-secret")
+    monkeypatch.setattr(skill_world, "GENERATED_SKILL_WORLD_AUDIO_DIR", tmp_path)
+    monkeypatch.setattr(skill_world, "request_aivoice_tts", lambda **kw: calls.append(kw) or b"ID3 audio")
+    client = make_client(tmp_path)
+    route = "/api/shared-audio/garvey/kwanzaa"
+    payload = {"page": 1, "text": "Unity"}
+    assert client.post(route, json=payload).status_code == 401
+    headers = {"x-garvey-audio-secret": "test-secret"}
+    assert client.post(route, json=payload, headers=headers).json()["cached"] is False
+    assert client.post(route, json=payload, headers=headers).json()["cached"] is True
+    assert len(calls) == 1
+    assert client.post(route, json={**payload, "text": "Changed"}, headers=headers).json()["cached"] is False
+    assert len(calls) == 2
+    assert client.post(route, json={**payload, "page": 22}, headers=headers).status_code == 400
