@@ -1,5 +1,7 @@
 from pathlib import Path
 import hashlib
+import os
+import tempfile
 import logging
 import time
 
@@ -14,7 +16,7 @@ from app.routes.chat import (
 router = APIRouter()
 logger = logging.getLogger("skill-world-audio")
 
-GENERATED_SKILL_WORLD_AUDIO_DIR = Path(__file__).resolve().parents[1] / "generated-audio" / "skill-world"
+GENERATED_SKILL_WORLD_AUDIO_DIR = (Path("/var/data") / "generated-audio" / "skill-world" if os.environ.get("RENDER") == "true" and os.path.ismount("/var/data") else Path(__file__).resolve().parents[1] / "generated-audio" / "skill-world")
 GENERATED_SKILL_WORLD_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
 _ALLOWED_FORMATS = {"mp3", "m4a", "wav"}
@@ -36,7 +38,7 @@ def _cache_audio_filename(
 ) -> Path:
     explicit_key = " ".join((cache_key or "").split())
     if explicit_key:
-        key_material = f"explicit|{explicit_key}|{voice}|{audio_format}|{speed}|{pitch}"
+        key_material = f"explicit|{explicit_key}|{normalize_tts_text(text)}|{voice}|{audio_format}|{speed}|{pitch}"
     else:
         key_material = f"text|{normalize_tts_text(text)}|{voice}|{audio_format}|{speed}|{pitch}"
     digest = hashlib.sha256(key_material.encode("utf-8")).hexdigest()
@@ -81,7 +83,7 @@ async def generate_skill_world_audio(payload: dict, request: Request):
             pitch=pitch,
             cache_key=cache_key,
         )
-        cached = cached_file.exists()
+        cached = cached_file.is_file() and cached_file.stat().st_size > 0
         started = time.perf_counter()
 
         if cached:
@@ -95,7 +97,15 @@ async def generate_skill_world_audio(payload: dict, request: Request):
                 pitch=pitch,
                 debug_callback=capture_upstream_debug,
             )
-            cached_file.write_bytes(audio_bytes)
+            if not audio_bytes:
+                raise HTTPException(status_code=502, detail="Empty narration audio.")
+            with tempfile.NamedTemporaryFile(dir=cached_file.parent, delete=False) as temp:
+                temp.write(audio_bytes)
+                temp_path = Path(temp.name)
+            try:
+                temp_path.replace(cached_file)
+            finally:
+                temp_path.unlink(missing_ok=True)
 
         audio_url = _generated_skill_world_audio_url(cached_file)
         audio_url_created = True
