@@ -18,8 +18,21 @@ from app.routes.chat import (
 router = APIRouter()
 logger = logging.getLogger("skill-world-audio")
 
-GENERATED_SKILL_WORLD_AUDIO_DIR = (Path("/var/data") / "generated-audio" / "skill-world" if os.path.ismount("/var/data") else Path(__file__).resolve().parents[1] / "generated-audio" / "skill-world")
-GENERATED_SKILL_WORLD_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+def _initialize_audio_dir(persistent_root: Path, local_root: Path):
+    try:
+        if os.path.ismount(persistent_root):
+            target = persistent_root / "generated-audio" / "skill-world"
+            target.mkdir(parents=True, exist_ok=True)
+            return target, True
+    except OSError:
+        logger.exception("Persistent audio storage unavailable; shared generation disabled")
+    local_root.mkdir(parents=True, exist_ok=True)
+    return local_root, False
+
+
+GENERATED_SKILL_WORLD_AUDIO_DIR, SHARED_AUDIO_DURABLE = _initialize_audio_dir(
+    Path("/var/data"), Path(__file__).resolve().parents[1] / "generated-audio" / "skill-world"
+)
 
 _LOCKS = [threading.Lock() for _ in range(64)]
 _ALLOWED_FORMATS = {"mp3", "m4a", "wav"}
@@ -139,6 +152,8 @@ def generate_garvey_kwanzaa_audio(payload: dict, request: Request):
     secret = os.environ.get("GARVEY_SHARED_AUDIO_SECRET", "").strip()
     if not secret or not hmac.compare_digest(request.headers.get("x-garvey-audio-secret", ""), secret):
         raise HTTPException(status_code=401, detail="Unauthorized shared audio request")
+    if not SHARED_AUDIO_DURABLE:
+        raise HTTPException(status_code=503, detail="Persistent audio storage unavailable")
     text = payload.get("text")
     page = payload.get("page")
     if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1000 or type(page) is not int or not 1 <= page <= 21:
