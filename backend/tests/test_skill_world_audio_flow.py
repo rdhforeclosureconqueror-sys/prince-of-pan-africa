@@ -140,6 +140,7 @@ def test_skill_world_audio_rejects_empty_text_before_upstream_call(monkeypatch, 
 def test_shared_kwanzaa_auth_and_reuse(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setenv("GARVEY_SHARED_AUDIO_SECRET", "test-secret")
+    monkeypatch.setattr(skill_world, "SHARED_AUDIO_DURABLE", True)
     monkeypatch.setattr(skill_world, "GENERATED_SKILL_WORLD_AUDIO_DIR", tmp_path)
     monkeypatch.setattr(skill_world, "request_aivoice_tts", lambda **kw: calls.append(kw) or b"ID3 audio")
     client = make_client(tmp_path)
@@ -177,3 +178,24 @@ def test_concurrent_cache_miss_generates_once(monkeypatch, tmp_path):
         assert client.get(results[0]["audio_url"]).content == b"ID3 concurrent audio"
         assert client.post("/api/skill-world/audio", json={"text":"Concurrent narration"}).json()["cached"] is True
     assert len(calls) == 1
+
+
+def test_full_disk_does_not_prevent_startup(monkeypatch, tmp_path):
+    import errno
+    from pathlib import Path
+    root = tmp_path / "persistent"
+    local = tmp_path / "local"
+    original = Path.mkdir
+    monkeypatch.setattr(skill_world.os.path, "ismount", lambda p: True)
+    def mkdir(self, *args, **kwargs):
+        if root in self.parents:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    directory, durable = skill_world._initialize_audio_dir(root, local)
+    assert directory == local and directory.is_dir() and not durable
+    monkeypatch.setattr(skill_world, "SHARED_AUDIO_DURABLE", False)
+    monkeypatch.setenv("GARVEY_SHARED_AUDIO_SECRET", "test-secret")
+    monkeypatch.setattr(skill_world, "request_aivoice_tts", lambda **kw: (_ for _ in ()).throw(AssertionError("must not generate")))
+    response = make_client(local).post("/api/shared-audio/garvey/kwanzaa", json={"page":1,"text":"Unity"}, headers={"x-garvey-audio-secret":"test-secret"})
+    assert response.status_code == 503
